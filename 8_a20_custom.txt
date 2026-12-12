@@ -1,0 +1,893 @@
+--[[ ================= ADMIN PANEL WHEEL v9 =================
+	HOLD Tab  -> panel opens
+	RELEASE   -> always closes; if the cursor sits on a slot, that slot fires
+	RIGHT CLICK a slot -> auto every 0.05s (green inner / red outer), again -> off
+	[ key -> toggles the /murd slot editor
+	] key -> toggles the kill/jail dual target editor (targets shared BY kill+jail only)
+	========================================================= ]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TCS = game:GetService("TextChatService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local StatsService = game:GetService("Stats")
+
+local player = Players.LocalPlayer
+local pg = player:WaitForChild("PlayerGui")
+
+-- ================= CONFIG =================
+local AUTO_INTERVAL = 0.05
+local TOGGLE_DEBOUNCE = 0.15
+local DUAL_GAP = 0.10
+local PANEL = 600
+local HUB_R = 74
+local RING_R = 152
+local RING_BAND_OUT = 288   -- outer ring: outside radius of the grey band
+local RING_BAND_IN = 214    -- outer ring: inside radius (the hole)
+local OUTER_RING_R = 251    -- chips sit centred ON the band
+local CHIP = 96
+local OUTER_CHIP = 72
+local SLICES = 8
+local OUTER_SLICES = 2
+
+local COL_BASE = Color3.fromRGB(60, 60, 60)
+local COL_HOVER = Color3.fromRGB(26, 26, 26)
+local COL_AUTO = Color3.fromRGB(42, 155, 88)
+local COL_AUTO_HOVER = Color3.fromRGB(26, 108, 58)
+local COL_HUB = Color3.fromRGB(14, 14, 14)
+local COL_TEXT = Color3.fromRGB(245, 245, 245)
+
+local COL_RING = Color3.fromRGB(208, 208, 208)
+local COL_RING_HOLE = Color3.fromRGB(8, 8, 8)
+local COL_OUT = Color3.fromRGB(73, 73, 73)
+local COL_OUT_HOVER = Color3.fromRGB(226, 226, 226)
+local COL_OUT_AUTO = Color3.fromRGB(170, 58, 58)
+local COL_OUT_AUTO_HOVER = Color3.fromRGB(204, 70, 70)
+local COL_OUT_TEXT = Color3.fromRGB(0, 0, 0)
+
+-- ================= DATA =================
+local murdSlot = "(press [ to change)"
+local targetA = "target1"
+local targetB = "target2"
+local okSends = 0
+local badSends = 0
+
+local DEFS = {
+	{ label = "sheriff", cmd = "/sher" },
+	{ label = "milbase", cmd = "/map mil" },
+	{ label = "MURD", cmd = "/murd", dyn = true },
+	{ label = "gun", cmd = "/gun" },
+	{ label = "knife", cmd = "/knife" },
+	{ label = "carpet", cmd = "/gear me 225921000" },
+	{ label = "blow", cmd = "/gear me 11719016" },
+	{ label = "esp", cmd = "/esp" },
+}
+
+local OUTER_DEFS = {
+	{ label = "/kill", cmdName = "kill" },
+	{ label = "/jail", cmdName = "jail" },
+}
+
+-- ================= CHAT =================
+local cachedChannel = nil
+
+local function getChannel()
+	if cachedChannel and cachedChannel.Parent then
+		return cachedChannel
+	end
+	local container = TCS:FindFirstChild("TextChannels")
+	if not container then
+		return nil
+	end
+	local ch = container:FindFirstChild("RBXGeneral")
+	if not ch then
+		ch = container:FindFirstChildOfClass("TextChannel")
+	end
+	cachedChannel = ch
+	return ch
+end
+
+local legacyRemote = nil
+do
+	local rs = game:GetService("ReplicatedStorage")
+	local container = rs:FindFirstChild("DefaultChatSystemChatEvents")
+	if container then
+		local remote = container:FindFirstChild("SayMessageRequest")
+		if remote and remote:IsA("RemoteEvent") then
+			legacyRemote = remote
+		end
+	end
+end
+
+local function send(text)
+	if type(text) ~= "string" then
+		return false
+	end
+	if text == "" then
+		return false
+	end
+
+	local ch = getChannel()
+	if ch then
+		local ok = pcall(function()
+			ch:SendAsync(text)
+		end)
+		if ok then
+			okSends = okSends + 1
+			return true
+		end
+		cachedChannel = nil
+	end
+
+	if legacyRemote then
+		local ok2 = pcall(function()
+			legacyRemote:FireServer(text, "All")
+		end)
+		if ok2 then
+			okSends = okSends + 1
+			return true
+		end
+	end
+
+	badSends = badSends + 1
+	return false
+end
+
+-- ================= SMALL GUI HELPERS =================
+local function round(obj, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = radius
+	c.Parent = obj
+	return c
+end
+
+local function outline(obj, colour, transparency, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = colour
+	s.Transparency = transparency
+	s.Thickness = thickness
+	s.Parent = obj
+	return s
+end
+
+local function padLeft(obj, px)
+	local p = Instance.new("UIPadding")
+	p.PaddingLeft = UDim.new(0, px)
+	p.Parent = obj
+	return p
+end
+
+-- ================= GUI SHELL =================
+local sg = Instance.new("ScreenGui")
+sg.Name = "AdminPanelWheel"
+sg.ResetOnSpawn = false
+sg.IgnoreGuiInset = true
+sg.DisplayOrder = 200
+sg.Enabled = true
+sg.Parent = pg
+
+local root = Instance.new("Frame")
+root.Name = "Root"
+root.Size = UDim2.new(0, PANEL, 0, PANEL)
+root.AnchorPoint = Vector2.new(0.5, 0.5)
+root.Position = UDim2.new(0.5, 0, 0.5, 0)
+root.BackgroundTransparency = 1
+root.Active = false
+root.Visible = false
+root.Parent = sg
+
+local uiScale = Instance.new("UIScale")
+uiScale.Scale = 1
+uiScale.Parent = root
+
+local plate = Instance.new("Frame")
+plate.Size = UDim2.new(1, -6, 1, -6)
+plate.AnchorPoint = Vector2.new(0.5, 0.5)
+plate.Position = UDim2.new(0.5, 0, 0.5, 0)
+plate.BackgroundColor3 = Color3.fromRGB(6, 6, 6)
+plate.BackgroundTransparency = 0.82
+plate.BorderSizePixel = 0
+plate.ZIndex = 1
+plate.Active = false
+plate.Parent = root
+round(plate, UDim.new(1, 0))
+
+-- ================= OUTER RING BAND (light grey donut) =================
+local band = Instance.new("Frame")
+band.Name = "OuterRing"
+band.Size = UDim2.new(0, RING_BAND_OUT * 2, 0, RING_BAND_OUT * 2)
+band.AnchorPoint = Vector2.new(0.5, 0.5)
+band.Position = UDim2.new(0.5, 0, 0.5, 0)
+band.BackgroundColor3 = COL_RING
+band.BackgroundTransparency = 0.35
+band.BorderSizePixel = 0
+band.ZIndex = 2
+band.Active = false
+band.Parent = root
+round(band, UDim.new(1, 0))
+outline(band, Color3.fromRGB(160, 160, 160), 0.45, 2)
+
+-- the hole punched through the band, so it reads as a ring not a disc
+local bandHole = Instance.new("Frame")
+bandHole.Name = "OuterRingHole"
+bandHole.Size = UDim2.new(0, RING_BAND_IN * 2, 0, RING_BAND_IN * 2)
+bandHole.AnchorPoint = Vector2.new(0.5, 0.5)
+bandHole.Position = UDim2.new(0.5, 0, 0.5, 0)
+bandHole.BackgroundColor3 = COL_RING_HOLE
+bandHole.BackgroundTransparency = 0.25
+bandHole.BorderSizePixel = 0
+bandHole.ZIndex = 3
+bandHole.Active = false
+bandHole.Parent = root
+round(bandHole, UDim.new(1, 0))
+
+local holder = Instance.new("Frame")
+holder.Size = UDim2.new(1, 0, 1, 0)
+holder.BackgroundTransparency = 1
+holder.Active = false
+holder.ZIndex = 2
+holder.Parent = root
+
+-- ================= STATE =================
+local slots = {}
+local isOpen = false
+local typing = false
+local hovered = nil
+local toggleAuto = nil
+
+local function paint(slot)
+	local c
+	if slot.outer then
+		if slot.auto then
+			if slot.hover then
+				c = COL_OUT_AUTO_HOVER
+			else
+				c = COL_OUT_AUTO
+			end
+		else
+			if slot.hover then
+				c = COL_OUT_HOVER
+			else
+				c = COL_OUT
+			end
+		end
+	else
+		if slot.auto then
+			if slot.hover then
+				c = COL_AUTO_HOVER
+			else
+				c = COL_AUTO
+			end
+		else
+			if slot.hover then
+				c = COL_HOVER
+			else
+				c = COL_BASE
+			end
+		end
+	end
+	slot.chip.BackgroundColor3 = c
+end
+
+local function buildChip(name, radiusPx, chipPx, angleDeg, parentFrame)
+	local aRad = math.rad(angleDeg)
+	local ox = radiusPx * math.cos(aRad)
+	local oy = radiusPx * math.sin(aRad)
+
+	local chip = Instance.new("Frame")
+	chip.Name = name
+	chip.Size = UDim2.new(0, chipPx, 0, chipPx)
+	chip.AnchorPoint = Vector2.new(0.5, 0.5)
+	chip.Position = UDim2.new(0.5, ox, 0.5, oy)
+	chip.BackgroundTransparency = 0.1
+	chip.BorderSizePixel = 0
+	chip.ZIndex = 5
+	chip.Active = true
+	chip.Parent = parentFrame
+	round(chip, UDim.new(1, 0))
+	return chip
+end
+
+local function buildLabel(chip, text, maxSize, minSize)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -8, 1, -8)
+	lbl.Position = UDim2.new(0, 4, 0, 4)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextWrapped = true
+	lbl.TextColor3 = COL_TEXT
+	lbl.TextStrokeTransparency = 0.35
+	lbl.ZIndex = 6
+	lbl.Active = false
+	lbl.Text = text
+	if #text > 12 then
+		lbl.TextSize = minSize
+	else
+		lbl.TextSize = maxSize
+	end
+	lbl.Parent = chip
+	return lbl
+end
+
+-- ================= INNER RING =================
+for i = 1, SLICES do
+	local def = DEFS[i]
+	local angle = -90 + (i - 0.5) * (360 / SLICES)
+	local chip = buildChip("Slot" .. i, RING_R, CHIP, angle, holder)
+
+	local text
+	if def.dyn then
+		text = "MURD " .. murdSlot
+	else
+		text = def.label
+	end
+	local lbl = buildLabel(chip, text, 16, 11)
+
+	slots[#slots + 1] = {
+		index = i,
+		outer = false,
+		chip = chip,
+		label = lbl,
+		dyn = def.dyn,
+		cmd = def.cmd,
+		hover = false,
+		auto = false,
+		lastToggle = 0,
+		lastSent = 0,
+		lastTarget = false,
+	}
+	paint(slots[#slots])
+end
+
+-- ================= OUTER RING (kill / jail) =================
+for i = 1, OUTER_SLICES do
+	local def = OUTER_DEFS[i]
+	local angle = -90 + (i - 0.5) * (360 / OUTER_SLICES)
+	local chip = buildChip("Outer" .. i, OUTER_RING_R, OUTER_CHIP, angle, holder)
+	local lbl = buildLabel(chip, def.label, 14, 11)
+	lbl.TextColor3 = COL_OUT_TEXT
+	lbl.TextStrokeTransparency = 1
+
+	slots[#slots + 1] = {
+		index = SLICES + i,
+		outer = true,
+		chip = chip,
+		label = lbl,
+		dyn = false,
+		cmdName = def.cmdName,
+		hover = false,
+		auto = false,
+		lastToggle = 0,
+		lastSent = 0,
+		lastTarget = false,
+	}
+	paint(slots[#slots])
+end
+
+-- ================= HUB =================
+local hub = Instance.new("Frame")
+hub.Name = "Hub"
+hub.Size = UDim2.new(0, HUB_R * 2, 0, HUB_R * 2)
+hub.AnchorPoint = Vector2.new(0.5, 0.5)
+hub.Position = UDim2.new(0.5, 0, 0.5, 0)
+hub.BackgroundColor3 = COL_HUB
+hub.BorderSizePixel = 0
+hub.ZIndex = 8
+hub.Active = true
+hub.Parent = root
+round(hub, UDim.new(1, 0))
+outline(hub, Color3.fromRGB(210, 210, 210), 0.55, 2)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -14, 0, 20)
+title.Position = UDim2.new(0, 7, 0, 12)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextColor3 = COL_TEXT
+title.Active = false
+title.Text = "admin panel"
+title.ZIndex = 9
+title.Parent = hub
+
+local fpsPingLabel = Instance.new("TextLabel")
+fpsPingLabel.Size = UDim2.new(1, -14, 0, 14)
+fpsPingLabel.Position = UDim2.new(0, 7, 0, 32)
+fpsPingLabel.BackgroundTransparency = 1
+fpsPingLabel.Font = Enum.Font.Gotham
+fpsPingLabel.TextSize = 10
+fpsPingLabel.TextColor3 = Color3.fromRGB(180, 220, 255)
+fpsPingLabel.Active = false
+fpsPingLabel.ZIndex = 9
+fpsPingLabel.Parent = hub
+
+-- ================= /MURD EDITOR ([) =================
+local dock = Instance.new("Frame")
+dock.Name = "MurdEditor"
+dock.Size = UDim2.new(0, 340, 0, 34)
+dock.AnchorPoint = Vector2.new(0.5, 1)
+dock.Position = UDim2.new(0.5, 0, 1, -70)
+dock.BackgroundColor3 = Color3.fromRGB(16, 16, 16)
+dock.BackgroundTransparency = 0.1
+dock.BorderSizePixel = 0
+dock.ZIndex = 20
+dock.Active = true
+dock.Visible = false
+dock.Parent = sg
+round(dock, UDim.new(0, 8))
+outline(dock, Color3.fromRGB(120, 120, 120), 0.5, 1)
+
+local dockLbl = Instance.new("TextLabel")
+dockLbl.Size = UDim2.new(0, 96, 1, 0)
+dockLbl.Position = UDim2.new(0, 10, 0, 0)
+dockLbl.BackgroundTransparency = 1
+dockLbl.Font = Enum.Font.GothamBold
+dockLbl.TextSize = 12
+dockLbl.TextXAlignment = Enum.TextXAlignment.Left
+dockLbl.TextColor3 = Color3.fromRGB(200, 200, 200)
+dockLbl.Active = false
+dockLbl.Text = "/murd slot:"
+dockLbl.ZIndex = 21
+dockLbl.Parent = dock
+
+local box = Instance.new("TextBox")
+box.Size = UDim2.new(1, -166, 1, -10)
+box.Position = UDim2.new(0, 106, 0, 5)
+box.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+box.BorderSizePixel = 0
+box.ClearTextOnFocus = false
+box.Font = Enum.Font.Gotham
+box.TextSize = 12
+box.TextXAlignment = Enum.TextXAlignment.Left
+box.TextColor3 = Color3.fromRGB(160, 225, 255)
+box.PlaceholderText = "(press [ to change)"
+box.Text = murdSlot
+box.ZIndex = 21
+box.Parent = dock
+round(box, UDim.new(0, 5))
+padLeft(box, 8)
+
+local dockHint = Instance.new("TextLabel")
+dockHint.Size = UDim2.new(0, 56, 1, 0)
+dockHint.AnchorPoint = Vector2.new(1, 0)
+dockHint.Position = UDim2.new(1, -8, 0, 0)
+dockHint.BackgroundTransparency = 1
+dockHint.Font = Enum.Font.Gotham
+dockHint.TextSize = 10
+dockHint.TextXAlignment = Enum.TextXAlignment.Right
+dockHint.TextColor3 = Color3.fromRGB(130, 130, 130)
+dockHint.Active = false
+dockHint.Text = "[ closes"
+dockHint.ZIndex = 22
+dockHint.Parent = dock
+
+-- ================= TARGET EDITOR (]) =================
+local tDock = Instance.new("Frame")
+tDock.Name = "TargetEditor"
+tDock.Size = UDim2.new(0, 470, 0, 36)
+tDock.AnchorPoint = Vector2.new(0.5, 1)
+tDock.Position = UDim2.new(0.5, 0, 1, -116)
+tDock.BackgroundColor3 = Color3.fromRGB(22, 12, 12)
+tDock.BackgroundTransparency = 0.1
+tDock.BorderSizePixel = 0
+tDock.ZIndex = 20
+tDock.Active = true
+tDock.Visible = false
+tDock.Parent = sg
+round(tDock, UDim.new(0, 8))
+outline(tDock, Color3.fromRGB(140, 70, 70), 0.5, 1)
+
+local tLblA = Instance.new("TextLabel")
+tLblA.Size = UDim2.new(0, 60, 1, 0)
+tLblA.Position = UDim2.new(0, 12, 0, 0)
+tLblA.BackgroundTransparency = 1
+tLblA.Font = Enum.Font.GothamBold
+tLblA.TextSize = 11
+tLblA.TextXAlignment = Enum.TextXAlignment.Left
+tLblA.TextColor3 = Color3.fromRGB(220, 170, 170)
+tLblA.Active = false
+tLblA.Text = "Target 1:"
+tLblA.ZIndex = 21
+tLblA.Parent = tDock
+
+local boxA = Instance.new("TextBox")
+boxA.Size = UDim2.new(0, 132, 1, -10)
+boxA.Position = UDim2.new(0, 72, 0, 5)
+boxA.BackgroundColor3 = Color3.fromRGB(48, 32, 32)
+boxA.BorderSizePixel = 0
+boxA.ClearTextOnFocus = false
+boxA.Font = Enum.Font.Gotham
+boxA.TextSize = 12
+boxA.TextXAlignment = Enum.TextXAlignment.Left
+boxA.TextColor3 = Color3.fromRGB(255, 190, 190)
+boxA.PlaceholderText = "target1"
+boxA.Text = targetA
+boxA.ZIndex = 21
+boxA.Parent = tDock
+round(boxA, UDim.new(0, 5))
+padLeft(boxA, 8)
+
+local tLblB = Instance.new("TextLabel")
+tLblB.Size = UDim2.new(0, 60, 1, 0)
+tLblB.Position = UDim2.new(0, 216, 0, 0)
+tLblB.BackgroundTransparency = 1
+tLblB.Font = Enum.Font.GothamBold
+tLblB.TextSize = 11
+tLblB.TextXAlignment = Enum.TextXAlignment.Left
+tLblB.TextColor3 = Color3.fromRGB(220, 170, 170)
+tLblB.Active = false
+tLblB.Text = "Target 2:"
+tLblB.ZIndex = 21
+tLblB.Parent = tDock
+
+local boxB = Instance.new("TextBox")
+boxB.Size = UDim2.new(0, 132, 1, -10)
+boxB.Position = UDim2.new(0, 276, 0, 5)
+boxB.BackgroundColor3 = Color3.fromRGB(48, 32, 32)
+boxB.BorderSizePixel = 0
+boxB.ClearTextOnFocus = false
+boxB.Font = Enum.Font.Gotham
+boxB.TextSize = 12
+boxB.TextXAlignment = Enum.TextXAlignment.Left
+boxB.TextColor3 = Color3.fromRGB(255, 190, 190)
+boxB.PlaceholderText = "target2"
+boxB.Text = targetB
+boxB.ZIndex = 21
+boxB.Parent = tDock
+round(boxB, UDim.new(0, 5))
+padLeft(boxB, 7)
+
+local tHint = Instance.new("TextLabel")
+tHint.Size = UDim2.new(0, 56, 1, 0)
+tHint.AnchorPoint = Vector2.new(1, 0)
+tHint.Position = UDim2.new(1, -8, 0, 0)
+tHint.BackgroundTransparency = 1
+tHint.Font = Enum.Font.Gotham
+tHint.TextSize = 10
+tHint.TextXAlignment = Enum.TextXAlignment.Right
+tHint.TextColor3 = Color3.fromRGB(170, 110, 110)
+tHint.Active = false
+tHint.Text = "] closes"
+tHint.ZIndex = 22
+tHint.Parent = tDock
+
+-- ================= FIRING =================
+local function fireSlot(slot)
+	if slot.outer then
+		task.spawn(function()
+			send("/" .. slot.cmdName .. " " .. targetA)
+			task.wait(DUAL_GAP)
+			send("/" .. slot.cmdName .. " " .. targetB)
+		end)
+	elseif slot.dyn then
+		send("/murd " .. murdSlot)
+	else
+		send(slot.cmd)
+	end
+end
+
+-- ================= AUTO TOGGLE =================
+toggleAuto = function(slot)
+	local now = os.clock()
+	if now - slot.lastToggle < TOGGLE_DEBOUNCE then
+		return
+	end
+	slot.lastToggle = now
+	slot.auto = not slot.auto
+	slot.lastSent = 0
+	slot.lastTarget = false
+	paint(slot)
+end
+
+-- ================= SLOT EVENTS =================
+for _, slot in ipairs(slots) do
+	local chip = slot.chip
+
+	chip.MouseEnter:Connect(function()
+		if not isOpen then
+			return
+		end
+		if hovered == slot then
+			return
+		end
+		if hovered then
+			hovered.hover = false
+			paint(hovered)
+		end
+		hovered = slot
+		slot.hover = true
+		paint(slot)
+	end)
+
+	chip.MouseLeave:Connect(function()
+		if hovered == slot then
+			hovered = nil
+			slot.hover = false
+			paint(slot)
+		end
+	end)
+
+	chip.InputBegan:Connect(function(input)
+		if not isOpen then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			toggleAuto(slot)
+		end
+	end)
+end
+
+-- ================= CURSOR / SHIFTLOCK =================
+local cursorFree = false
+local wasLocked = false
+local iconWasOn = true
+
+local function refreshCursor()
+	local wantFree = isOpen or dock.Visible or tDock.Visible
+
+	if wantFree and not cursorFree then
+		cursorFree = true
+		iconWasOn = UIS.MouseIconEnabled
+		wasLocked = (UIS.MouseBehavior ~= Enum.MouseBehavior.Default)
+	end
+
+	if (not wantFree) and cursorFree then
+		cursorFree = false
+		if wasLocked then
+			UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+		end
+		wasLocked = false
+		UIS.MouseIconEnabled = iconWasOn
+	end
+
+	if cursorFree then
+		if UIS.MouseBehavior ~= Enum.MouseBehavior.Default then
+			UIS.MouseBehavior = Enum.MouseBehavior.Default
+		end
+		if not UIS.MouseIconEnabled then
+			UIS.MouseIconEnabled = true
+		end
+	end
+end
+
+-- ================= OPEN / CLOSE =================
+local function openPanel()
+	if isOpen then
+		return
+	end
+	isOpen = true
+	hovered = nil
+	root.Visible = true
+	uiScale.Scale = 0.9
+	TweenService:Create(uiScale, TweenInfo.new(0.1), { Scale = 1 }):Play()
+end
+
+local function closePanel(allowSend)
+	if not isOpen then
+		return
+	end
+
+	local selected = nil
+	if allowSend and not typing then
+		selected = hovered
+	end
+
+	isOpen = false
+	root.Visible = false
+	typing = false
+
+	if hovered then
+		hovered.hover = false
+		paint(hovered)
+		hovered = nil
+	end
+
+	if selected then
+		fireSlot(selected)
+	end
+end
+
+-- ================= EDITOR TOGGLES =================
+local function setDock(state)
+	dock.Visible = state
+	if not state then
+		if box:IsFocused() then
+			box:ReleaseFocus()
+		end
+	end
+end
+
+local function setTDock(state)
+	tDock.Visible = state
+	if not state then
+		if boxA:IsFocused() then
+			boxA:ReleaseFocus()
+		end
+		if boxB:IsFocused() then
+			boxB:ReleaseFocus()
+		end
+	end
+end
+
+-- ================= TEXTBOXES =================
+box.Focused:Connect(function()
+	typing = true
+end)
+
+box.FocusLost:Connect(function()
+	local v = box.Text
+	v = v:gsub("^%s+", "")
+	v = v:gsub("%s+$", "")
+	if #v > 24 then
+		v = v:sub(1, 24)
+	end
+	if v == "" then
+		v = "(press [ to change)"
+	end
+	murdSlot = v
+	box.Text = murdSlot
+
+	for _, slot in ipairs(slots) do
+		if slot.dyn then
+			slot.label.Text = "MURD " .. murdSlot
+			if #slot.label.Text > 12 then
+				slot.label.TextSize = 11
+			else
+				slot.label.TextSize = 16
+			end
+		end
+	end
+	typing = false
+end)
+
+boxA.Focused:Connect(function()
+	typing = true
+end)
+
+boxA.FocusLost:Connect(function()
+	local v = boxA.Text
+	v = v:gsub("^%s+", "")
+	v = v:gsub("%s+$", "")
+	if #v > 20 then
+		v = v:sub(1, 20)
+	end
+	if v == "" then
+		v = "target1"
+	end
+	targetA = v
+	boxA.Text = targetA
+	typing = false
+end)
+
+boxB.Focused:Connect(function()
+	typing = true
+end)
+
+boxB.FocusLost:Connect(function()
+	local v = boxB.Text
+	v = v:gsub("^%s+", "")
+	v = v:gsub("%s+$", "")
+	if #v > 20 then
+		v = v:sub(1, 20)
+	end
+	if v == "" then
+		v = "target2"
+	end
+	targetB = v
+	boxB.Text = targetB
+	typing = false
+end)
+
+-- ================= HUB CLICK =================
+hub.InputBegan:Connect(function(input)
+	if not isOpen then
+		return
+	end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		closePanel(false)
+	end
+end)
+
+-- ================= KEY INPUT =================
+local function bracketOf(input)
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then
+		return nil
+	end
+	local name = tostring(input.KeyCode)
+	if string.find(name, "LeftBracket") then
+		return "["
+	end
+	if string.find(name, "RightBracket") then
+		return "]"
+	end
+	return nil
+end
+
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	-- bracket keys are read before the gameProcessed guard so the game can't eat them
+	local b = bracketOf(input)
+	if b == "[" then
+		if not typing then
+			setDock(not dock.Visible)
+		end
+		return
+	end
+	if b == "]" then
+		if not typing then
+			setTDock(not tDock.Visible)
+		end
+		return
+	end
+
+	if gameProcessed then
+		return
+	end
+
+	if input.KeyCode ~= Enum.KeyCode.Tab then
+		return
+	end
+	if typing then
+		return
+	end
+	openPanel()
+end)
+
+UIS.InputEnded:Connect(function(input)
+	if input.KeyCode ~= Enum.KeyCode.Tab then
+		return
+	end
+	closePanel(true)
+end)
+
+-- ================= FRAME LOOP =================
+local frameCount = 0
+local fpsTimer = os.clock()
+local fps = 0
+
+RunService.RenderStepped:Connect(function()
+	local now = os.clock()
+
+	refreshCursor()
+
+	for _, slot in ipairs(slots) do
+		if slot.auto then
+			if now - slot.lastSent >= AUTO_INTERVAL then
+				slot.lastSent = now
+				if slot.outer then
+					-- alternate targets so spam keeps 0.05 pacing without queueing
+					if slot.lastTarget then
+						pcall(function()
+							send("/" .. slot.cmdName .. " " .. targetB)
+						end)
+					else
+						pcall(function()
+							send("/" .. slot.cmdName .. " " .. targetA)
+						end)
+					end
+					slot.lastTarget = not slot.lastTarget
+				else
+					pcall(function()
+						fireSlot(slot)
+					end)
+				end
+			end
+		end
+	end
+
+	frameCount = frameCount + 1
+	if now - fpsTimer >= 1 then
+		fps = frameCount
+		frameCount = 0
+		fpsTimer = now
+	end
+
+	local okPing, pingValue = pcall(function()
+		return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	local ping = 0
+	if okPing and type(pingValue) == "number" then
+		ping = math.floor(pingValue)
+	end
+	fpsPingLabel.Text = string.format("FPS: %d | PING: %d ms", fps, ping)
+end)
